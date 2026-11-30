@@ -3670,7 +3670,7 @@ function OffsetPage({org,authUser,showToast,initial}:any){
         body:JSON.stringify({
           invoiceId:id,invoiceNo:docNo.trim(),applicantName:authUser?.email,
           amount:offsetTotal,currency:"JPY",customer,
-          fileKeys:[{docType:"invoice",fileKey:uploaded.fileKey}],
+          fileKeys:[{docType:"offset",fileKey:uploaded.fileKey}],
           kintoneRecordId,
           // 相殺伝票用の追加情報（サーバー側で受け取る場合に使用）
           documentType:"offset",offsetRefInvoiceNo:refNo.trim(),offsetRefAmount:refAmt,
