@@ -10,6 +10,7 @@ const DOC_TYPE_TO_FIELD: Record<string, string> = {
   packing: "PackingList",
   deliveryNote: "DeliveryNote",
   deliveryReceipt: "DeliveryReceipt",
+  offset: "CreditNote", // 相殺伝票（Credit Note）
 };
 type FileKeyEntry = {
   docType: string;
