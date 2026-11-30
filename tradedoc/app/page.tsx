@@ -304,12 +304,39 @@ function parsePriceInput(val: string): string {
   return negative ? `-${digits}` : digits;
 }
 
-// 賞味期限を YYYY-MM（年月のみ）にフォーマット
+// 使用期限を YYYY/MM に統一する。
+// 対応する入力: 203012 / 2030-12 / 2030/12 / 2030.12 / 2030-12-31 / 20301231
+// allowOneDigitMonth=true（入力欄を離れた時）のみ 2030-1 → 2030/01 のように月1桁も補完する。
+// 入力途中の値（4桁だけ、月が13以上など）は変換せずそのまま返す。
+function parseExpiry(val: any, allowOneDigitMonth: boolean): string | null {
+  if (val === null || val === undefined) return null;
+  const str = String(val).trim();
+  if (!str) return null;
+  const mm = allowOneDigitMonth ? "(\\d{1,2})" : "(\\d{2})";
+  const patterns = [
+    new RegExp("^(\\d{4})(\\d{2})$"),
+    new RegExp("^(\\d{4})(\\d{2})\\d{2}$"),
+    new RegExp("^(\\d{4})[-/.]" + mm + "$"),
+    new RegExp("^(\\d{4})[-/.]" + mm + "[-/.]\\d{1,2}$"),
+  ];
+  for (const re of patterns) {
+    const m = str.match(re);
+    if (m) {
+      const month = Number(m[2]);
+      if (month < 1 || month > 12) return null;
+      return m[1] + "/" + String(month).padStart(2, "0");
+    }
+  }
+  return null;
+}
 function fmtExpiry(val: string): string {
   if (!val) return "";
-  // YYYY-MM-DD → YYYY-MM
-  const m = val.match(/^(\d{4}[-/]\d{2})/);
-  return m ? m[1].replace("/","-") : val;
+  return parseExpiry(val, false) ?? val;
+}
+// 入力欄を離れたときに保存値へ反映する用（月1桁も補完）
+function normalizeExpiry(val: string): string {
+  if (!val) return "";
+  return parseExpiry(val, true) ?? val;
 }
 
 // Proformaではロット番号ごとに行を分けて入力するため、同じ商品名の行が複数存在しうる。
@@ -345,6 +372,13 @@ function validate(invoice: any, packing: any[]) {
   if (!invoice.countryOfOrigin) errors.push({step:1,msg:"原産国が未入力です"});
   if (!invoice.currency) errors.push({step:1,msg:"通貨が未選択です"});
   if ((invoice.items||[]).length===0) errors.push({step:1,msg:"品目が未登録です"});
+  ["items","invoice_items","commercial_items","delivery_items"].forEach((k:string)=>{
+    asArray(invoice[k]).forEach((it:any)=>{
+      if (it && it.expiryDate && !/^\d{4}\/(0[1-9]|1[0-2])$/.test(fmtExpiry(String(it.expiryDate)))) {
+        errors.push({step:1,msg:`使用期限の形式が正しくありません（${it.productName||"品目"}: ${it.expiryDate}）。例: 2030/12`});
+      }
+    });
+  });
   packing.forEach((c,i) => {
     if (!c.grossWeight||Number(c.grossWeight)===0) errors.push({step:2,msg:`カートン${c.cartonNo}の総重量が未入力`});
   });
@@ -985,7 +1019,7 @@ function InvoiceForm({invoice,setInvoice,onNext,customers,products,countryDocs,o
                         {CURRENCIES.map((c:string)=><option key={c}>{c}</option>)}</select></td>
                       <td><input className="input" value={item.hsCode||""} placeholder="任意" onChange={(e:any)=>upd(item.id,"hsCode",e.target.value)}/></td>
                       <td><input className="input" value={item.lotNo||""} placeholder="任意" onChange={(e:any)=>upd(item.id,"lotNo",e.target.value)}/></td>
-                      <td><input className="input" type="text" placeholder="YYYY/MM" value={item.expiryDate||""} onChange={(e:any)=>upd(item.id,"expiryDate",e.target.value)}/></td>
+                      <td><input className="input" type="text" placeholder="YYYY/MM（例: 203012）" value={fmtExpiry(item.expiryDate||"")} onChange={(e:any)=>upd(item.id,"expiryDate",e.target.value)} onBlur={(e:any)=>upd(item.id,"expiryDate",normalizeExpiry(e.target.value))}/></td>
                       <td style={{fontWeight:500,fontSize:12,textAlign:"right",paddingRight:6}}>{fmt(sub,ic)}</td>
                       <td><button className="btn btn-danger btn-xs" onClick={()=>del(item.id)}>✕</button></td>
                     </tr>
@@ -1357,10 +1391,10 @@ function OutputPage({invoice,setInvoice,packing,onBack,org,lang,onSave,onNext,on
   // PDFダウンロード・Kintone連携用のキャプチャ直前だけこれをtrueにして、
   // 画面に見えているのと同じ内容を確実にPDF化する。
   const [printCapturing,setPrintCapturing]=useState(false);
-  const Field=({value,width,align,placeholder,onChange,inputMode,fontSize=10,display}:any)=>(
+  const Field=({value,width,align,placeholder,onChange,onBlur,inputMode,fontSize=10,display}:any)=>(
     printCapturing
       ? <div style={{width,fontSize,textAlign:align||"left",whiteSpace:"normal",wordBreak:"break-word",lineHeight:1.4}}>{value||"\u00A0"}</div>
-      : <input style={{width,border:"none",outline:"none",fontSize,background:"transparent",textAlign:align||"left",display}} type="text" inputMode={inputMode} placeholder={placeholder} value={value} onChange={onChange}/>
+      : <input style={{width,border:"none",outline:"none",fontSize,background:"transparent",textAlign:align||"left",display}} type="text" inputMode={inputMode} placeholder={placeholder} value={value} onChange={onChange} onBlur={onBlur}/>
   );
 
   const requestApprovalAllDocs=async()=>{
@@ -1617,13 +1651,13 @@ function OutputPage({invoice,setInvoice,packing,onBack,org,lang,onSave,onNext,on
       const rows=items.map((it:any,i:number)=>`
         <tr style="background:${i%2===0?"#ffffff":"#f5f5f5"}">
           <td style="border:1px solid #ddd;padding:4px 6px;word-wrap:break-word;white-space:normal">
-            <div style="font-size:10px">${it.productName||""}</div>
-            ${it.hsCode?`<div style="font-size:8px;color:#888;font-family:monospace;margin-top:2px">HS: ${it.hsCode}</div>`:""}
+            <div style="font-size:12px">${it.productName||""}</div>
+            ${it.hsCode?`<div style="font-size:10px;color:#555;font-family:monospace;margin-top:2px">HS: ${it.hsCode}</div>`:""}
           </td>
-          <td style="border:1px solid #ddd;padding:4px 6px;text-align:right">${fmtQty(it.quantity||0)}</td>
-          <td style="border:1px solid #ddd;padding:4px 6px;text-align:right">${formatPriceDisplay(it.unitPrice||0)}</td>
-          <td style="border:1px solid #ddd;padding:4px 6px;text-align:right">${cur} ${fmt(Number(it.quantity||0)*Number(it.unitPrice||0),cur)}</td>
-          ${showExp?`<td style="border:1px solid #ddd;padding:4px 6px">${fmtExpiry(it.expiryDate||"")}</td>`:""}
+          <td style="border:1px solid #ddd;padding:4px 6px;text-align:right;font-size:12px">${fmtQty(it.quantity||0)}</td>
+          <td style="border:1px solid #ddd;padding:4px 6px;text-align:right;font-size:12px">${formatPriceDisplay(it.unitPrice||0)}</td>
+          <td style="border:1px solid #ddd;padding:4px 6px;text-align:right;font-size:12px">${cur} ${fmt(Number(it.quantity||0)*Number(it.unitPrice||0),cur)}</td>
+          ${showExp?`<td style="border:1px solid #ddd;padding:4px 6px;font-size:12px">${fmtExpiry(it.expiryDate||"")}</td>`:""}
         </tr>`).join("");
       const total=items.reduce((s:number,it:any)=>s+(Number(it.quantity||0)*Number(it.unitPrice||0)),0);
       const bankSection=showBank&&org?.bankName?`
@@ -1660,30 +1694,30 @@ function OutputPage({invoice,setInvoice,packing,onBack,org,lang,onSave,onNext,on
           </div>
           <div style="height:2px;background:#000;margin-bottom:16px"></div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:12px">
-            <div style="padding:4px 0;border-bottom:1px solid #eee"><div style="font-size:8px;font-weight:600;text-transform:uppercase;color:#666">${PT.invoiceNo}</div><strong>${invoice.invoiceNo||"—"}</strong></div>
-            <div style="padding:4px 0;border-bottom:1px solid #eee"><div style="font-size:8px;font-weight:600;text-transform:uppercase;color:#666">${PT.date}</div>${invoice.date||"—"}</div>
-            <div style="padding:4px 0;border-bottom:1px solid #eee"><div style="font-size:8px;font-weight:600;text-transform:uppercase;color:#666">${PT.incoterms}</div>${invoice.incoterms||"—"}</div>
-            <div style="padding:4px 0;border-bottom:1px solid #eee"><div style="font-size:8px;font-weight:600;text-transform:uppercase;color:#666">${PT.countryOfOrigin}</div>${invoice.countryOfOrigin||"—"}</div>
-            ${invoice.poNumber?`<div style="padding:4px 0;border-bottom:1px solid #eee"><div style="font-size:8px;font-weight:600;text-transform:uppercase;color:#666">${PT.poNumber}</div>${invoice.poNumber}</div>`:""}
-            ${invoice.paymentDue?`<div style="padding:4px 0;border-bottom:1px solid #eee"><div style="font-size:8px;font-weight:600;text-transform:uppercase;color:#666">${PT.paymentTerms}</div>${invoice.paymentDue}</div>`:""}
-            ${invoice.shippingMethod?`<div style="padding:4px 0;border-bottom:1px solid #eee"><div style="font-size:8px;font-weight:600;text-transform:uppercase;color:#666">${PT.shippingMethod}</div>${invoice.shippingMethod}</div>`:""}
+            <div style="font-size:13px;padding:5px 0;border-bottom:1px solid #eee"><div style="font-size:10px;font-weight:700;text-transform:uppercase;color:#444">${PT.invoiceNo}</div><strong>${invoice.invoiceNo||"—"}</strong></div>
+            <div style="font-size:13px;padding:5px 0;border-bottom:1px solid #eee"><div style="font-size:10px;font-weight:700;text-transform:uppercase;color:#444">${PT.date}</div>${invoice.date||"—"}</div>
+            <div style="font-size:13px;padding:5px 0;border-bottom:1px solid #eee"><div style="font-size:10px;font-weight:700;text-transform:uppercase;color:#444">${PT.incoterms}</div>${invoice.incoterms||"—"}</div>
+            <div style="font-size:13px;padding:5px 0;border-bottom:1px solid #eee"><div style="font-size:10px;font-weight:700;text-transform:uppercase;color:#444">${PT.countryOfOrigin}</div>${invoice.countryOfOrigin||"—"}</div>
+            ${invoice.poNumber?`<div style="font-size:13px;padding:5px 0;border-bottom:1px solid #eee"><div style="font-size:10px;font-weight:700;text-transform:uppercase;color:#444">${PT.poNumber}</div>${invoice.poNumber}</div>`:""}
+            ${invoice.paymentDue?`<div style="font-size:13px;padding:5px 0;border-bottom:1px solid #eee"><div style="font-size:10px;font-weight:700;text-transform:uppercase;color:#444">${PT.paymentTerms}</div>${invoice.paymentDue}</div>`:""}
+            ${invoice.shippingMethod?`<div style="font-size:13px;padding:5px 0;border-bottom:1px solid #eee"><div style="font-size:10px;font-weight:700;text-transform:uppercase;color:#444">${PT.shippingMethod}</div>${invoice.shippingMethod}</div>`:""}
           </div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:10px">
-            <div><div style="font-size:8px;font-weight:600;text-transform:uppercase;color:#666;margin-bottom:3px">${PT.shipper}</div><div style="white-space:pre-wrap;font-size:10px">${invoice.shipper||"—"}</div></div>
-            <div><div style="font-size:8px;font-weight:600;text-transform:uppercase;color:#666;margin-bottom:3px">${PT.consignee}</div><div style="white-space:pre-wrap;font-size:10px">${invoice.consignee||"—"}</div>
-            ${invoice.shipTo?`<div style="font-size:8px;font-weight:600;text-transform:uppercase;color:#666;margin-top:8px;margin-bottom:3px">${PT.shipTo}</div><div style="white-space:pre-wrap;font-size:10px">${invoice.shipTo}</div>`:""}
+            <div><div style="font-size:10px;font-weight:700;text-transform:uppercase;color:#444;margin-bottom:3px">${PT.shipper}</div><div style="white-space:pre-wrap;font-size:12px;line-height:1.45">${invoice.shipper||"—"}</div></div>
+            <div><div style="font-size:10px;font-weight:700;text-transform:uppercase;color:#444;margin-bottom:3px">${PT.consignee}</div><div style="white-space:pre-wrap;font-size:12px;line-height:1.45">${invoice.consignee||"—"}</div>
+            ${invoice.shipTo?`<div style="font-size:10px;font-weight:700;text-transform:uppercase;color:#444;margin-top:8px;margin-bottom:3px">${PT.shipTo}</div><div style="white-space:pre-wrap;font-size:12px;line-height:1.45">${invoice.shipTo}</div>`:""}
             </div>
           </div>
           <table style="width:100%;border-collapse:collapse;margin-top:12px">
             <thead style="-webkit-print-color-adjust:exact;print-color-adjust:exact"><tr style="background:#222 !important;color:#fff !important;-webkit-print-color-adjust:exact;print-color-adjust:exact">
-              <th style="border:1px solid #444;padding:6px 8px;font-size:10px;text-align:left;background:#222 !important;color:#fff !important;-webkit-print-color-adjust:exact;print-color-adjust:exact">${PT.description}</th>
-              <th style="border:1px solid #444;padding:6px 8px;font-size:10px;text-align:right;width:55px">${PT.qty}</th>
-              <th style="border:1px solid #444;padding:6px 8px;font-size:10px;text-align:right;width:90px">${PT.unitPrice}</th>
-              <th style="border:1px solid #444;padding:6px 8px;font-size:10px;text-align:right;width:100px">${PT.amount}</th>
-              ${showExp?`<th style="border:1px solid #444;padding:6px 8px;font-size:10px;width:80px">${PT.expiry}</th>`:""}
+              <th style="border:1px solid #444;padding:6px 8px;font-size:11px;text-align:left;background:#222 !important;color:#fff !important;-webkit-print-color-adjust:exact;print-color-adjust:exact">${PT.description}</th>
+              <th style="border:1px solid #444;padding:6px 8px;font-size:11px;text-align:right;width:60px">${PT.qty}</th>
+              <th style="border:1px solid #444;padding:6px 8px;font-size:11px;text-align:right;width:90px">${PT.unitPrice}</th>
+              <th style="border:1px solid #444;padding:6px 8px;font-size:11px;text-align:right;width:130px">${PT.amount}</th>
+              ${showExp?`<th style="border:1px solid #444;padding:6px 8px;font-size:11px;width:90px">${PT.expiry}</th>`:""}
             </tr></thead>
             <tbody>${rows}</tbody>
-            <tfoot><tr><td colspan="${showExp?5:4}" style="padding:8px;text-align:right;font-weight:700;font-size:12px;border-top:2px solid #000">${PT.total}: ${cur} ${fmt(total,cur)}</td></tr></tfoot>
+            <tfoot><tr><td colspan="${showExp?5:4}" style="padding:8px;text-align:right;font-weight:700;font-size:14px;border-top:2px solid #000">${PT.total}: ${cur} ${fmt(total,cur)}</td></tr></tfoot>
           </table>
           ${remarks?`<div style="margin-top:10px"><div style="font-size:9px;font-weight:600;color:#666;margin-bottom:3px;text-transform:uppercase">${PT.remarks}</div><div style="font-size:10px;white-space:pre-wrap">${remarks}</div></div>`:""}
           ${bankSection}
@@ -1768,7 +1802,18 @@ function OutputPage({invoice,setInvoice,packing,onBack,org,lang,onSave,onNext,on
     setTimeout(()=>{w.print();},600);
   };
 
-  const InvoiceHeader=({title}:{title:string})=>(
+    // 社名（先頭行）は大きく太字、住所などは11pxで表示
+  const PartyText=({text}:any)=>{
+    const lines=String(text||"—").split("\n");
+    return(
+      <div style={{whiteSpace:"pre-wrap",lineHeight:1.45}}>
+        <div style={{fontSize:13,fontWeight:700}}>{lines[0]}</div>
+        {lines.length>1&&<div style={{fontSize:11,color:"#222"}}>{lines.slice(1).join("\n")}</div>}
+      </div>
+    );
+  };
+
+const InvoiceHeader=({title}:{title:string})=>(
     <>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:16}}>
         <div style={{flex:1}}>
@@ -1785,21 +1830,21 @@ function OutputPage({invoice,setInvoice,packing,onBack,org,lang,onSave,onNext,on
       </div>
       <div style={{height:2,background:"#000",marginBottom:16}}></div>
       <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6,marginBottom:12}}>
-        <div style={{padding:"4px 0",borderBottom:"1px solid #eee"}}><div style={{fontSize:8,fontWeight:600,textTransform:"uppercase" as any,color:"#666",marginBottom:1}}>{PT.invoiceNo}</div><strong>{invoice.invoiceNo||"—"}</strong></div>
-        <div style={{padding:"4px 0",borderBottom:"1px solid #eee"}}><div style={{fontSize:8,fontWeight:600,textTransform:"uppercase" as any,color:"#666",marginBottom:1}}>{PT.date}</div>{invoice.date||"—"}</div>
-        <div style={{padding:"4px 0",borderBottom:"1px solid #eee"}}><div style={{fontSize:8,fontWeight:600,textTransform:"uppercase" as any,color:"#666",marginBottom:1}}>{PT.incoterms}</div>{invoice.incoterms||"—"}</div>
-        <div style={{padding:"4px 0",borderBottom:"1px solid #eee"}}><div style={{fontSize:8,fontWeight:600,textTransform:"uppercase" as any,color:"#666",marginBottom:1}}>{PT.countryOfOrigin}</div>{invoice.countryOfOrigin||"—"}</div>
-        {invoice.poNumber&&<div style={{padding:"4px 0",borderBottom:"1px solid #eee"}}><div style={{fontSize:8,fontWeight:600,textTransform:"uppercase" as any,color:"#666",marginBottom:1}}>{PT.poNumber}</div>{invoice.poNumber}</div>}
-        {invoice.paymentDue&&<div style={{padding:"4px 0",borderBottom:"1px solid #eee"}}><div style={{fontSize:8,fontWeight:600,textTransform:"uppercase" as any,color:"#666",marginBottom:1}}>{PT.paymentTerms}</div>{invoice.paymentDue}</div>}
-        {invoice.shippingMethod&&<div style={{padding:"4px 0",borderBottom:"1px solid #eee"}}><div style={{fontSize:8,fontWeight:600,textTransform:"uppercase" as any,color:"#666",marginBottom:1}}>{PT.shippingMethod}</div>{invoice.shippingMethod}</div>}
-        {invoice.portOfLoading&&<div style={{padding:"4px 0",borderBottom:"1px solid #eee"}}><div style={{fontSize:8,fontWeight:600,textTransform:"uppercase" as any,color:"#666",marginBottom:1}}>{PT.portOfLoading}</div>{invoice.portOfLoading}</div>}
+        <div style={{fontSize:13,padding:"5px 0",borderBottom:"1px solid #eee"}}><div style={{fontSize:10,fontWeight:700,textTransform:"uppercase" as any,color:"#444",marginBottom:2}}>{PT.invoiceNo}</div><strong>{invoice.invoiceNo||"—"}</strong></div>
+        <div style={{fontSize:13,padding:"5px 0",borderBottom:"1px solid #eee"}}><div style={{fontSize:10,fontWeight:700,textTransform:"uppercase" as any,color:"#444",marginBottom:2}}>{PT.date}</div>{invoice.date||"—"}</div>
+        <div style={{fontSize:13,padding:"5px 0",borderBottom:"1px solid #eee"}}><div style={{fontSize:10,fontWeight:700,textTransform:"uppercase" as any,color:"#444",marginBottom:2}}>{PT.incoterms}</div>{invoice.incoterms||"—"}</div>
+        <div style={{fontSize:13,padding:"5px 0",borderBottom:"1px solid #eee"}}><div style={{fontSize:10,fontWeight:700,textTransform:"uppercase" as any,color:"#444",marginBottom:2}}>{PT.countryOfOrigin}</div>{invoice.countryOfOrigin||"—"}</div>
+        {invoice.poNumber&&<div style={{fontSize:13,padding:"5px 0",borderBottom:"1px solid #eee"}}><div style={{fontSize:10,fontWeight:700,textTransform:"uppercase" as any,color:"#444",marginBottom:2}}>{PT.poNumber}</div>{invoice.poNumber}</div>}
+        {invoice.paymentDue&&<div style={{fontSize:13,padding:"5px 0",borderBottom:"1px solid #eee"}}><div style={{fontSize:10,fontWeight:700,textTransform:"uppercase" as any,color:"#444",marginBottom:2}}>{PT.paymentTerms}</div>{invoice.paymentDue}</div>}
+        {invoice.shippingMethod&&<div style={{fontSize:13,padding:"5px 0",borderBottom:"1px solid #eee"}}><div style={{fontSize:10,fontWeight:700,textTransform:"uppercase" as any,color:"#444",marginBottom:2}}>{PT.shippingMethod}</div>{invoice.shippingMethod}</div>}
+        {invoice.portOfLoading&&<div style={{fontSize:13,padding:"5px 0",borderBottom:"1px solid #eee"}}><div style={{fontSize:10,fontWeight:700,textTransform:"uppercase" as any,color:"#444",marginBottom:2}}>{PT.portOfLoading}</div>{invoice.portOfLoading}</div>}
       </div>
       <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12,marginBottom:10}}>
-        <div><div className="meta-key" style={{marginBottom:3}}>{PT.shipper}</div><div style={{whiteSpace:"pre-wrap",fontSize:10}}>{invoice.shipper||"—"}</div></div>
+        <div><div className="meta-key" style={{marginBottom:3,fontSize:10,fontWeight:700,color:"#444"}}>{PT.shipper}</div><PartyText text={invoice.shipper}/></div>
         <div>
-          <div className="meta-key" style={{marginBottom:3}}>{PT.consignee}</div>
-          <div style={{whiteSpace:"pre-wrap",fontSize:10}}>{invoice.consignee||"—"}</div>
-          {invoice.shipTo&&<><div className="meta-key" style={{marginBottom:3,marginTop:8}}>{PT.shipTo}</div><div style={{whiteSpace:"pre-wrap",fontSize:10}}>{invoice.shipTo}</div></>}
+          <div className="meta-key" style={{marginBottom:3,fontSize:10,fontWeight:700,color:"#444"}}>{PT.consignee}</div>
+          <PartyText text={invoice.consignee}/>
+          {invoice.shipTo&&<><div className="meta-key" style={{marginBottom:3,marginTop:8,fontSize:10,fontWeight:700,color:"#444"}}>{PT.shipTo}</div><PartyText text={invoice.shipTo}/></>}
         </div>
       </div>
     </>
@@ -1911,30 +1956,30 @@ function OutputPage({invoice,setInvoice,packing,onBack,org,lang,onSave,onNext,on
                 <>
                   <table style={{width:"100%",borderCollapse:"collapse",marginTop:12}}>
                     <thead><tr style={{background:"#222",color:"#fff"}}>
-                      <th style={{border:"1px solid #444",padding:"6px 8px",fontSize:10,fontWeight:600,textAlign:"left"}}>{PT.description}</th>
-                      <th style={{border:"1px solid #444",padding:"6px 8px",fontSize:10,fontWeight:600,textAlign:"right",width:55}}>{PT.qty}</th>
-                      <th style={{border:"1px solid #444",padding:"6px 8px",fontSize:10,fontWeight:600,textAlign:"right",width:85}}>{PT.unitPrice}</th>
-                      <th style={{border:"1px solid #444",padding:"6px 8px",fontSize:10,fontWeight:600,textAlign:"right",width:95}}>{PT.amount}</th>
-                      {showExp&&<th style={{border:"1px solid #444",padding:"6px 8px",fontSize:10,fontWeight:600,width:80}}>{PT.expiry}</th>}
+                      <th style={{border:"1px solid #444",padding:"6px 8px",fontSize:11,fontWeight:600,textAlign:"left"}}>{PT.description}</th>
+                      <th style={{border:"1px solid #444",padding:"6px 8px",fontSize:11,fontWeight:600,textAlign:"right",width:60}}>{PT.qty}</th>
+                      <th style={{border:"1px solid #444",padding:"6px 8px",fontSize:11,fontWeight:600,textAlign:"right",width:90}}>{PT.unitPrice}</th>
+                      <th style={{border:"1px solid #444",padding:"6px 8px",fontSize:11,fontWeight:600,textAlign:"right",width:130}}>{PT.amount}</th>
+                      {showExp&&<th style={{border:"1px solid #444",padding:"6px 8px",fontSize:11,fontWeight:600,width:90}}>{PT.expiry}</th>}
                       </tr></thead>
                     <tbody>
                       {items.map((it:any,i:number)=>(
                         <tr key={it.id||i} style={{background:i%2===0?"#fff":"#fafafa"}}>
                           <td style={{border:"1px solid #ddd",padding:"4px 6px",wordBreak:"break-word",whiteSpace:"normal"}}>
-                            <Field width="100%" display="block" value={it.productName||""} onChange={(e:any)=>updFn(it.id,"productName",e.target.value)}/>
-                            {it.hsCode&&<div style={{fontSize:8,color:"#888",fontFamily:"monospace",marginTop:2}}>HS: {printCapturing?it.hsCode:<input style={{border:"none",outline:"none",fontSize:8,color:"#888",fontFamily:"monospace",background:"transparent",width:"calc(100% - 24px)"}} value={it.hsCode||""} onChange={(e:any)=>updFn(it.id,"hsCode",e.target.value)}/>}</div>}
-                            {!it.hsCode&&!printCapturing&&<div style={{fontSize:8,color:"#bbb",marginTop:2}} className="no-print"><input placeholder="HS Code（任意）" style={{border:"none",outline:"none",fontSize:8,color:"#aaa",fontFamily:"monospace",background:"transparent",width:"100%"}} value={it.hsCode||""} onChange={(e:any)=>updFn(it.id,"hsCode",e.target.value)}/></div>}
+                            <Field width="100%" display="block" fontSize={12} value={it.productName||""} onChange={(e:any)=>updFn(it.id,"productName",e.target.value)}/>
+                            {it.hsCode&&<div style={{fontSize:10,color:"#555",fontFamily:"monospace",marginTop:2}}>HS: {printCapturing?it.hsCode:<input style={{border:"none",outline:"none",fontSize:10,color:"#555",fontFamily:"monospace",background:"transparent",width:"calc(100% - 24px)"}} value={it.hsCode||""} onChange={(e:any)=>updFn(it.id,"hsCode",e.target.value)}/>}</div>}
+                            {!it.hsCode&&!printCapturing&&<div style={{fontSize:10,color:"#bbb",marginTop:2}} className="no-print"><input placeholder="HS Code（任意）" style={{border:"none",outline:"none",fontSize:10,color:"#aaa",fontFamily:"monospace",background:"transparent",width:"100%"}} value={it.hsCode||""} onChange={(e:any)=>updFn(it.id,"hsCode",e.target.value)}/></div>}
                           </td>
-                          <td style={{border:"1px solid #ddd",padding:"3px 6px",textAlign:"right"}}><Field width={55} align="right" inputMode="numeric" value={formatPriceDisplay(it.quantity)} onChange={(e:any)=>updFn(it.id,"quantity",parsePriceInput(e.target.value))}/></td>
-                          <td style={{border:"1px solid #ddd",padding:"3px 6px",textAlign:"right"}}><Field width={70} align="right" inputMode="decimal" value={formatPriceDisplay(it.unitPrice)} onChange={(e:any)=>updFn(it.id,"unitPrice",parsePriceInput(e.target.value))}/></td>
-                          <td style={{border:"1px solid #ddd",padding:"3px 6px",textAlign:"right",fontSize:10}}>{docCur} {fmt(Number(it.quantity||0)*Number(it.unitPrice||0),docCur)}</td>
-                          {showExp&&<td style={{border:"1px solid #ddd",padding:"3px 6px"}}><Field width={68} fontSize={9} placeholder="YYYY/MM" value={fmtExpiry(it.expiryDate||"")} onChange={(e:any)=>updFn(it.id,"expiryDate",e.target.value)}/></td>}
+                          <td style={{border:"1px solid #ddd",padding:"3px 6px",textAlign:"right"}}><Field width={60} fontSize={12} align="right" inputMode="numeric" value={formatPriceDisplay(it.quantity)} onChange={(e:any)=>updFn(it.id,"quantity",parsePriceInput(e.target.value))}/></td>
+                          <td style={{border:"1px solid #ddd",padding:"3px 6px",textAlign:"right"}}><Field width={80} fontSize={12} align="right" inputMode="decimal" value={formatPriceDisplay(it.unitPrice)} onChange={(e:any)=>updFn(it.id,"unitPrice",parsePriceInput(e.target.value))}/></td>
+                          <td style={{border:"1px solid #ddd",padding:"3px 6px",textAlign:"right",fontSize:12}}>{docCur} {fmt(Number(it.quantity||0)*Number(it.unitPrice||0),docCur)}</td>
+                          {showExp&&<td style={{border:"1px solid #ddd",padding:"3px 6px"}}><Field width={82} fontSize={12} placeholder="YYYY/MM" value={fmtExpiry(it.expiryDate||"")} onChange={(e:any)=>updFn(it.id,"expiryDate",e.target.value)} onBlur={(e:any)=>updFn(it.id,"expiryDate",normalizeExpiry(e.target.value))}/></td>}
                           <td style={{border:"1px solid #ddd",padding:"2px",textAlign:"center"}} className="no-print"><button onClick={()=>delFn(it.id)} style={{border:"none",background:"#fee2e2",color:"#dc2626",cursor:"pointer",borderRadius:3,padding:"1px 5px",fontSize:10}}>✕</button></td>
                         </tr>
                       ))}
                     </tbody>
                     <tfoot>
-                      <tr><td colSpan={showExp?5:4} style={{padding:"8px",textAlign:"right",fontWeight:700,fontSize:12,borderTop:"2px solid #000"}}>
+                      <tr><td colSpan={showExp?5:4} style={{padding:"8px",textAlign:"right",fontWeight:700,fontSize:14,borderTop:"2px solid #000"}}>
                         {PT.total}: {docCur} {fmt(items.reduce((s:number,it:any)=>s+(Number(it.quantity||0)*Number(it.unitPrice||0)),0),docCur)}
                       </td></tr>
                     </tfoot>
@@ -1943,9 +1988,9 @@ function OutputPage({invoice,setInvoice,packing,onBack,org,lang,onSave,onNext,on
                     <button onClick={addFn} style={{fontSize:11,border:"1px dashed #ccc",background:"#f9f9f9",padding:"4px 10px",borderRadius:4,cursor:"pointer",color:"#666"}}>＋ 品目追加</button>
                   </div>
                   {remarks!==undefined&&<div style={{marginTop:10}}>
-                    <div style={{fontSize:9,fontWeight:600,color:"#666",marginBottom:3,textTransform:"uppercase"}}>{PT.remarks}</div>
+                    <div style={{fontSize:10,fontWeight:600,color:"#666",marginBottom:3,textTransform:"uppercase"}}>{PT.remarks}</div>
                     {printCapturing
-                      ?<div style={{fontSize:10,whiteSpace:"pre-wrap"}}>{remarks}</div>
+                      ?<div style={{fontSize:11,whiteSpace:"pre-wrap"}}>{remarks}</div>
                       :<textarea className="no-print" style={{width:"100%",fontSize:10,border:"1px solid #eee",borderRadius:3,padding:"4px 6px",resize:"vertical",minHeight:36}} value={remarks} onChange={(e:any)=>setRemarks(e.target.value)}/>}
                   </div>}
                 </>
@@ -2108,7 +2153,7 @@ function OutputPage({invoice,setInvoice,packing,onBack,org,lang,onSave,onNext,on
             <td style={{border:"1px solid #ddd",padding:"3px 6px",textAlign:"right"}}><Field width={80} align="right" inputMode="decimal" value={formatPriceDisplay(it.unitPrice)} onChange={(e:any)=>updDeliveryItem(it.id,"unitPrice",parsePriceInput(e.target.value))}/></td>
             <td style={{border:"1px solid #ddd",padding:"3px 6px",textAlign:"right",fontSize:10}}>{cur} {fmt(Number(it.quantity||0)*Number(it.unitPrice||0),cur)}</td>
             <td style={{border:"1px solid #ddd",padding:"3px 6px"}}><Field width="100%" value={it.lotNo||""} onChange={(e:any)=>updDeliveryItem(it.id,"lotNo",e.target.value)}/></td>
-            <td style={{border:"1px solid #ddd",padding:"3px 6px"}}><Field width="100%" placeholder="YYYY/MM" value={fmtExpiry(it.expiryDate||"")} onChange={(e:any)=>updDeliveryItem(it.id,"expiryDate",e.target.value)}/></td>
+            <td style={{border:"1px solid #ddd",padding:"3px 6px"}}><Field width="100%" placeholder="YYYY/MM" value={fmtExpiry(it.expiryDate||"")} onChange={(e:any)=>updDeliveryItem(it.id,"expiryDate",e.target.value)} onBlur={(e:any)=>updDeliveryItem(it.id,"expiryDate",normalizeExpiry(e.target.value))}/></td>
             <td style={{border:"1px solid #ddd",padding:"2px",textAlign:"center"}} className="no-print"><button onClick={()=>delDeliveryItem(it.id)} style={{border:"none",background:"#fee2e2",color:"#dc2626",cursor:"pointer",borderRadius:3,padding:"1px 5px",fontSize:10}}>✕</button></td>
           </tr>
         ))}
@@ -2196,7 +2241,7 @@ function OutputPage({invoice,setInvoice,packing,onBack,org,lang,onSave,onNext,on
             </td>
             <td style={{border:"1px solid #ddd",padding:"3px 6px",textAlign:"right"}}><Field width={55} align="right" inputMode="numeric" value={formatPriceDisplay(it.quantity)} onChange={(e:any)=>updDeliveryItem(it.id,"quantity",parsePriceInput(e.target.value))}/></td>
             <td style={{border:"1px solid #ddd",padding:"3px 6px"}}><Field width="100%" value={it.lotNo||""} onChange={(e:any)=>updDeliveryItem(it.id,"lotNo",e.target.value)}/></td>
-            <td style={{border:"1px solid #ddd",padding:"3px 6px"}}><Field width="100%" placeholder="YYYY/MM" value={fmtExpiry(it.expiryDate||"")} onChange={(e:any)=>updDeliveryItem(it.id,"expiryDate",e.target.value)}/></td>
+            <td style={{border:"1px solid #ddd",padding:"3px 6px"}}><Field width="100%" placeholder="YYYY/MM" value={fmtExpiry(it.expiryDate||"")} onChange={(e:any)=>updDeliveryItem(it.id,"expiryDate",e.target.value)} onBlur={(e:any)=>updDeliveryItem(it.id,"expiryDate",normalizeExpiry(e.target.value))}/></td>
             <td style={{border:"none",padding:"2px",textAlign:"center"}} className="no-print"><button onClick={()=>delDeliveryItem(it.id)} style={{border:"none",background:"#fee2e2",color:"#dc2626",cursor:"pointer",borderRadius:3,padding:"1px 5px",fontSize:10}}>✕</button></td>
           </tr>
         ))}
@@ -2275,7 +2320,7 @@ function HistoryPage({onLoad,onCopy,onConvert,onEdit}:any){
   // 一覧バッジ用のキー：出荷完了かつ入金確認済みのときだけ「完了」表示。出荷済みで入金未確認なら「入金待ち」表示。
   const badgeKeyFor=(h:any)=>h.status==="completed"?(h.payment_confirmed?"completed":"pending_payment"):(h.approval_status||h.status||"draft");
   // 完全に完了（出荷済み・入金済み）した案件かどうか
-  const isFullyDone=(h:any)=>h.status==="completed"&&!!h.payment_confirmed;
+  const isFullyDone=(h:any)=>h.invoice_type==="offset"?h.approval_status==="approved":(h.status==="completed"&&!!h.payment_confirmed);
 
   const fetch=useCallback(async()=>{
     setLoading(true);
@@ -2301,6 +2346,15 @@ function HistoryPage({onLoad,onCopy,onConvert,onEdit}:any){
       setItems(prev=>prev.map(it=>it.id===h.id?{...it,[field]:!val}:it));
     }
   };
+
+  // 相殺伝票（invoice_type="offset"）を、相殺先のInvoice Noごとにまとめる（元のInvoiceに「相殺伝票あり」を表示するため）
+  const offsetsByRef:any={};
+  items.filter((x:any)=>x.invoice_type==="offset").forEach((o:any)=>{
+    const ref=(asArray(o.invoice_items)[0]||{}).refInvoiceNo;
+    if(!ref)return;
+    (offsetsByRef[ref]=offsetsByRef[ref]||[]).push(o);
+  });
+  const offsetTotalOfRec=(o:any)=>asArray(o.items).reduce((sum:number,l:any)=>sum+offsetLineAmount(l),0);
 
   const filtered=items.filter(h=>{
     const q=search.toLowerCase();
@@ -2337,6 +2391,7 @@ function HistoryPage({onLoad,onCopy,onConvert,onEdit}:any){
                 <strong style={{fontSize:13}}>{h.invoice_no||"No Invoice No"}</strong>
                 <span className={`status-badge status-${badgeKeyFor(h)}`}>● {statusLabel[badgeKeyFor(h)]}</span>
                 {h.invoice_type==="proforma"&&<span className="tag tag-amber">Proforma</span>}
+                {h.invoice_type==="offset"&&<span className="tag tag-purple">Credit Note</span>}
               </div>
               <div style={{display:"flex",gap:5,flexWrap:"wrap"}}>
                 {h.invoice_type==="proforma"&&(
@@ -2354,6 +2409,10 @@ function HistoryPage({onLoad,onCopy,onConvert,onEdit}:any){
               {h.country_of_origin&&<span className="tag tag-blue">{h.country_of_origin}</span>}
               {h.date&&<span className="tag tag-gray">{h.date}</span>}
               {h.currency&&<span className="tag tag-green">{h.currency}</span>}
+              {h.invoice_type==="offset"&&(()=>{const m=asArray(h.invoice_items)[0]||{};return m.refInvoiceNo?<span className="tag tag-gray">相殺先: {m.refInvoiceNo}</span>:null;})()}
+              {h.invoice_type!=="offset"&&(offsetsByRef[h.invoice_no]||[]).map((o:any)=>(
+                <span key={o.id} className="tag tag-purple" title="この案件に対する相殺伝票">🧾 相殺伝票あり: {o.invoice_no}（JPY {offsetTotalOfRec(o).toLocaleString("en-US")}）</span>
+              ))}
               {h.tracking_number&&(
                 getTrackingUrl(h.shipping_method,h.tracking_number)?(
                   <a className="tag tag-purple" href={getTrackingUrl(h.shipping_method,h.tracking_number)!} target="_blank" rel="noopener noreferrer" onClick={(e:any)=>e.stopPropagation()} style={{textDecoration:"none"}}>
@@ -2368,6 +2427,7 @@ function HistoryPage({onLoad,onCopy,onConvert,onEdit}:any){
                   📄 PO{previewId===h.id?"を閉じる":"を確認"}
                 </button>
               )}
+              {h.invoice_type!=="offset"&&(<>
               <label style={{display:"inline-flex",alignItems:"center",gap:4,fontSize:11,cursor:"pointer",background:h.shipping_completed?"var(--green-light)":"#F0EEE9",padding:"3px 8px",borderRadius:20}} onClick={(e)=>e.stopPropagation()}>
                 <input type="checkbox" checked={!!h.shipping_completed} onChange={(e:any)=>toggleFlag(h,"shipping_completed",e.target.checked)} style={{width:13,height:13}}/>
                 🚢 出荷完了
@@ -2376,6 +2436,7 @@ function HistoryPage({onLoad,onCopy,onConvert,onEdit}:any){
                 <input type="checkbox" checked={!!h.payment_confirmed} onChange={(e:any)=>toggleFlag(h,"payment_confirmed",e.target.checked)} style={{width:13,height:13}}/>
                 💰 入金完了
               </label>
+              </>)}
             </div>
             {previewId===h.id&&h.po_file&&(
               <div style={{marginTop:8}}>
@@ -2854,6 +2915,7 @@ function ApprovalPage({showToast}:any){
             <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:6}}>
               <div>
                 <strong style={{fontSize:13}}>{h.invoice_no||"No Invoice No"}</strong>
+                {h.invoice_type==="offset"&&<span className="tag tag-purple" style={{marginLeft:8}}>Credit Note</span>}
                 <span className={`status-badge status-${h.approval_status||"draft"}`} style={{marginLeft:8}}>
                   {statusLabel[h.approval_status||"draft"]}
                 </span>
@@ -3423,6 +3485,419 @@ function TrackingPage({invoice,setInvoice,onSave,lang,onBack,shippingMethods}:an
 }
 
 // ============================================================
+// OFFSET NOTE（相殺伝票 / Credit Note）— 単独発行
+// 保存先は既存の invoices テーブル（DBの列追加は不要）:
+//   invoice_type="offset" / invoice_no=伝票番号 / consignee=お客様 / po_number=発注番号
+//   items=相殺明細 / invoice_items=[{refInvoiceNo,refAmount}]（相殺先Invoiceと元の請求額）
+// ============================================================
+const OFFSET_CATEGORIES:any[]=[
+  {v:"fedex",en:"FedEx additional charge",ja:"FedEx追加費用"},
+  {v:"return",en:"Product return",ja:"商品返品"},
+  {v:"other",en:"Other",ja:"その他"},
+];
+const OFFSET_TEXT:any={
+  en:{title:"CREDIT NOTE",subtitle:"Offset against Invoice No.",docNo:"Credit Note No.",date:"Date",customer:"Customer",po:"P.O. No.",refInv:"Original Invoice No.",desc:"Description",qty:"Qty",unitPrice:"Unit Price",amount:"Amount (JPY)",invoiceAmount:"Invoice Amount",totalOffset:"Total Offset Amount",balance:"Balance Due",remarks:"Remarks",bankInfo:"Banking Information",bank:"Bank",branch:"Branch",bankAddress:"Bank Address",accountNo:"Account No.",swift:"SWIFT"},
+  ja:{title:"相殺伝票（クレジットノート）",subtitle:"相殺対象 Invoice No.",docNo:"伝票番号",date:"日付",customer:"お客様",po:"発注番号",refInv:"元のInvoice No.",desc:"内容",qty:"数量",unitPrice:"単価",amount:"金額（円）",invoiceAmount:"元の請求額",totalOffset:"相殺額の合計",balance:"相殺後の請求額",remarks:"備考",bankInfo:"銀行口座情報",bank:"銀行名",branch:"支店",bankAddress:"銀行住所",accountNo:"口座番号",swift:"SWIFT"},
+};
+function toNum(v:any):number{
+  if(v===""||v===null||v===undefined)return 0;
+  const n=Number(String(v).replace(/,/g,""));
+  return isNaN(n)?0:n;
+}
+function offsetHasQtyPrice(l:any):boolean{
+  return l.qty!==""&&l.qty!==null&&l.qty!==undefined&&l.unitPrice!==""&&l.unitPrice!==null&&l.unitPrice!==undefined;
+}
+// 数量・単価の両方があれば数量×単価、なければ入力された金額（円・整数）
+function offsetLineAmount(l:any):number{
+  return Math.round(offsetHasQtyPrice(l)?toNum(l.qty)*toNum(l.unitPrice):toNum(l.amount));
+}
+// 元Invoiceの請求額（Invoice明細があればそれ、なければ元の品目）
+function invoiceItemsOf(rec:any):any[]{
+  const inv=asArray(rec?.invoice_items);
+  return inv.length>0?inv:asArray(rec?.items);
+}
+function invoiceTotalOf(rec:any):number{
+  return Math.round(invoiceItemsOf(rec).reduce((sum:number,it:any)=>sum+toNum(it.quantity)*toNum(it.unitPrice),0));
+}
+const yenText=(n:number)=>"JPY "+Math.round(n).toLocaleString("en-US");
+
+function OffsetPage({org,authUser,showToast,initial}:any){
+  const today=new Date().toISOString().split("T")[0];
+  const rec=initial?.rec||null;
+  const asCopy=!!initial?.asCopy;
+  const keep=!!rec&&!asCopy; // 既存の伝票を開いている（コピーではない）
+  const meta=rec?(asArray(rec.invoice_items)[0]||{}):{};
+
+  const [dbId,setDbId]=useState<any>(keep?rec.id:null);
+  const [docNo,setDocNo]=useState<string>(keep?(rec.invoice_no||""):"CN"+today.replace(/-/g,""));
+  const [date,setDate]=useState<string>(keep?(rec.date||today):today);
+  const [refNo,setRefNo]=useState<string>(meta.refInvoiceNo||"");
+  const [refAmount,setRefAmount]=useState<string>(meta.refAmount!==undefined&&meta.refAmount!==null?String(meta.refAmount):"");
+  const [customer,setCustomer]=useState<string>(rec?.consignee||"");
+  const [poNumber,setPoNumber]=useState<string>(rec?.po_number||"");
+  const [lines,setLines]=useState<any[]>(rec?asArray(rec.items).map((l:any)=>({...l,id:Date.now()+Math.random()})):[]);
+  const [remarks,setRemarks]=useState<string>(rec?.remarks||"");
+  const [lang,setLang]=useState<string>(rec?.language==="ja"?"ja":"en");
+  const [approvalStatus,setApprovalStatus]=useState<string>(keep?(rec.approval_status||"draft"):"draft");
+  const [kintoneRecordId,setKintoneRecordId]=useState<any>(null);
+  const [candidates,setCandidates]=useState<any[]>([]);
+  const [saving,setSaving]=useState(false);
+  const [submitting,setSubmitting]=useState(false);
+  const [error,setError]=useState("");
+  const [showProblems,setShowProblems]=useState(false);
+
+  // 相殺先の候補（保存済みのInvoice）。同じ番号が複数ある場合（Proforma→Commercial変換後）はProforma以外を優先
+  useEffect(()=>{
+    sb("invoices?select=id,invoice_no,invoice_type,consignee,po_number,items,invoice_items&order=created_at.desc")
+      .then((d:any)=>{
+        const seen:any={};
+        (d||[]).filter((r:any)=>r.invoice_type!=="offset"&&r.invoice_no).forEach((r:any)=>{
+          const prev=seen[r.invoice_no];
+          if(!prev||(prev.invoice_type==="proforma"&&r.invoice_type!=="proforma"))seen[r.invoice_no]=r;
+        });
+        setCandidates(Object.keys(seen).map((k:string)=>seen[k]));
+      })
+      .catch(()=>{});
+  },[]);
+
+  const refRec=useMemo(()=>candidates.find((c:any)=>c.invoice_no===refNo.trim())||null,[candidates,refNo]);
+  const refItems=useMemo(()=>refRec?invoiceItemsOf(refRec):[],[refRec]);
+
+  const onRefChange=(v:string)=>{
+    setRefNo(v);
+    const c=candidates.find((x:any)=>x.invoice_no===v.trim());
+    if(c){
+      setCustomer(c.consignee||"");
+      setPoNumber(c.po_number||"");
+      setRefAmount(String(invoiceTotalOf(c)));
+    }
+  };
+
+  const newLine=(category:string,extra:any={})=>({id:Date.now()+Math.random(),category,description:"",detail:"",qty:"",unitPrice:"",amount:"",...extra});
+  const addLine=(category:string)=>setLines((prev:any[])=>[...prev,newLine(category)]);
+  const addReturnFromInvoice=(idx:string)=>{
+    const it=refItems[Number(idx)];
+    if(!it)return;
+    const detail=[it.lotNo?`Lot ${it.lotNo}`:"",it.expiryDate?`Exp. ${fmtExpiry(it.expiryDate)}`:""].filter(Boolean).join(" / ");
+    setLines((prev:any[])=>[...prev,newLine("return",{description:it.productName||"",detail,qty:String(it.quantity||""),unitPrice:String(it.unitPrice||"")})]);
+  };
+  const updLine=(id:any,k:string,v:any)=>setLines((prev:any[])=>prev.map((l:any)=>l.id===id?{...l,[k]:v}:l));
+  const delLine=(id:any)=>setLines((prev:any[])=>prev.filter((l:any)=>l.id!==id));
+
+  const offsetTotal=lines.reduce((sum:number,l:any)=>sum+offsetLineAmount(l),0);
+  const refAmt=Math.round(toNum(refAmount));
+  const balance=refAmt-offsetTotal;
+
+  const problems:string[]=[];
+  if(!docNo.trim())problems.push("伝票番号を入力してください");
+  if(!refNo.trim())problems.push("相殺先のInvoice Noを入力してください");
+  if(!customer.trim())problems.push("お客様（Customer）を入力してください");
+  if(lines.length===0)problems.push("相殺の明細を1行以上入力してください");
+  lines.forEach((l:any,i:number)=>{
+    if(!String(l.description||"").trim())problems.push(`明細${i+1}: 内容が未入力です`);
+    if(offsetLineAmount(l)<=0)problems.push(`明細${i+1}: 金額が0または未入力です`);
+  });
+  const warnings:string[]=[];
+  if(refNo.trim()&&!refRec)warnings.push("このInvoice Noは保存済み案件に見つかりません。元の請求額を手入力してください。");
+  if(refAmt<=0)warnings.push("元の請求額が未入力のため、書類のBalance Dueは「—」と表示されます。");
+  if(refAmt>0&&offsetTotal>refAmt)warnings.push("相殺額が元の請求額を超えています。");
+
+  const buildPayload=(status:string,approval:string)=>({
+    invoice_no:docNo.trim(),invoice_type:"offset",date,po_number:poNumber,payment_due:"",
+    po_file:"",po_file_name:"",shipper:"",consignee:customer,ship_to:"",notify_party:"",
+    currency:"JPY",incoterms:"",country_of_origin:"",shipping_method:"",port_of_loading:"",
+    remarks,expiry_date:"",status,language:lang,approval_status:approval,
+    tracking_number:"",payment_confirmed:false,payment_confirmed_date:"",
+    shipping_completed:false,shipping_completed_date:"",
+    items:lines.map((l:any)=>({...l,amountValue:offsetLineAmount(l)})),
+    packing_items:[],
+    invoice_items:[{refInvoiceNo:refNo.trim(),refAmount:refAmt}],
+    commercial_items:[],invoice_remarks:"",commercial_remarks:"",
+  });
+
+  // 保存して、DBのidを返す。同じ伝票番号が既にあれば保存しない（Kintoneは番号で上書きされるため）
+  const saveDoc=async(status:string,approval:string):Promise<any>=>{
+    const dup=await sb(`invoices?select=id&invoice_no=eq.${encodeURIComponent(docNo.trim())}`);
+    if((dup||[]).some((r:any)=>String(r.id)!==String(dbId)))throw new Error("同じ伝票番号が既に保存されています。番号を変更してください。");
+    const payload=buildPayload(status,approval);
+    if(dbId){
+      await sb(`invoices?id=eq.${dbId}`,{method:"PATCH",body:JSON.stringify({...payload,updated_at:new Date().toISOString()})});
+      return dbId;
+    }
+    const r=await sb("invoices",{method:"POST",body:JSON.stringify(payload)});
+    const id=r?.[0]?.id||null;
+    if(id)setDbId(id);
+    return id;
+  };
+
+  const handleSave=async()=>{
+    if(!docNo.trim()){setError("伝票番号を入力してください");return;}
+    setSaving(true);setError("");
+    try{
+      await saveDoc(approvalStatus==="draft"?"draft":"in_progress",approvalStatus);
+      showToast("💾 保存しました");
+    }catch(e:any){setError(e.message||"保存に失敗しました");}
+    setSaving(false);
+  };
+
+  const handlePrint=()=>{
+    const el=document.getElementById("offset-print-area");
+    if(!el)return;
+    const w=window.open("","_blank","width=794,height=1123");
+    if(!w)return;
+    w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${docNo||"Credit Note"}</title><style>@page{margin:12mm 15mm;size:A4}html{-webkit-print-color-adjust:exact}*{-webkit-print-color-adjust:exact !important;print-color-adjust:exact !important}body{font-family:sans-serif;font-size:11px;color:#000;margin:0}table{width:100%;border-collapse:collapse}.no-print{display:none !important}</style></head><body>${el.innerHTML}</body></html>`);
+    w.document.close();
+    setTimeout(()=>{w.print();},500);
+  };
+
+  // 承認依頼：保存 → PDF化 → Kintoneへアップロード → レコード登録
+  const handleRequestApproval=async()=>{
+    setShowProblems(true);
+    if(problems.length>0){setError("入力内容を確認してください（赤い項目）");return;}
+    setSubmitting(true);setError("");
+    try{
+      const id=await saveDoc("in_progress",approvalStatus);
+      const base64=await generatePdfBase64FromElement("offset-print-area");
+      if(base64.length*0.75>3*1024*1024)throw new Error("PDFサイズが大きすぎます");
+      const up=await fetch("/api/kintone/upload-file",{
+        method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({base64,fileName:`${docNo.trim()}_creditnote.pdf`}),
+      });
+      const uploaded=await up.json();
+      if(!up.ok)throw new Error(uploaded.error||"アップロード失敗");
+      const res=await fetch("/api/kintone/submit",{
+        method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({
+          invoiceId:id,invoiceNo:docNo.trim(),applicantName:authUser?.email,
+          amount:offsetTotal,currency:"JPY",customer,
+          fileKeys:[{docType:"invoice",fileKey:uploaded.fileKey}],
+          kintoneRecordId,
+          // 相殺伝票用の追加情報（サーバー側で受け取る場合に使用）
+          documentType:"offset",offsetRefInvoiceNo:refNo.trim(),offsetRefAmount:refAmt,
+          balanceDue:refAmt>0?balance:null,
+        }),
+      });
+      const d=await res.json();
+      if(!res.ok)throw new Error(d.error||"送信失敗");
+      if(d.kintoneRecordId)setKintoneRecordId(d.kintoneRecordId);
+      setApprovalStatus("pending_approval");
+      await sb(`invoices?id=eq.${id}`,{method:"PATCH",body:JSON.stringify({approval_status:"pending_approval",status:"in_progress",updated_at:new Date().toISOString()})});
+      showToast("📨 承認依頼を送信しました");
+    }catch(e:any){
+      setError("Kintone送信に失敗しました: "+(e.message||e));
+    }
+    setSubmitting(false);
+  };
+
+  const L=OFFSET_TEXT[lang];
+  const catLabel=(v:string)=>(OFFSET_CATEGORIES.find((c:any)=>c.v===v)||{})[lang]||"";
+  const statusLabel:any={draft:"未申請",pending_approval:"承認待ち",approved:"承認済み ✅",rejected:"差し戻し ❌",in_progress:"作業中"};
+  const metaLabel:any={fontSize:10,fontWeight:700,textTransform:"uppercase" as any,color:"#444",marginBottom:2};
+  const sumRow:any={display:"flex",justifyContent:"space-between",padding:"5px 0",fontSize:12};
+  const custLines=customer.split("\n");
+
+  return(
+    <div className="fade-in">
+      <div className="card" style={{marginBottom:14}}>
+        <div className="card-header">
+          <div className="card-title">🧾 相殺伝票（Credit Note）</div>
+          <div style={{display:"flex",gap:6,alignItems:"center",flexWrap:"wrap"}}>
+            <span style={{fontSize:12,color:"var(--text-muted)"}}>承認: <strong>{statusLabel[approvalStatus]||approvalStatus}</strong></span>
+            <div style={{display:"flex",background:"#F0EEE9",borderRadius:8,padding:3,gap:2}}>
+              <button className={`btn btn-xs ${lang==="ja"?"btn-primary":"btn-secondary"}`} onClick={()=>setLang("ja")} style={{padding:"3px 10px",fontSize:11}}>日本語</button>
+              <button className={`btn btn-xs ${lang==="en"?"btn-primary":"btn-secondary"}`} onClick={()=>setLang("en")} style={{padding:"3px 10px",fontSize:11}}>EN</button>
+            </div>
+            <button className="btn btn-amber btn-sm" disabled={saving} onClick={handleSave}>{saving?"保存中...":"💾 保存"}</button>
+            <button className="btn btn-primary btn-sm" onClick={handlePrint}>🖨️ 印刷 / PDF</button>
+            <button className="btn btn-purple btn-sm" disabled={submitting} onClick={handleRequestApproval}>
+              {submitting?"⏳ 送信中...":(approvalStatus==="pending_approval"||approvalStatus==="approved")?"🔄 Kintoneへ再連携（上書き）":"📨 承認依頼"}
+            </button>
+          </div>
+        </div>
+
+        {error&&<div style={{background:"#FEF2F2",color:"#DC2626",padding:"10px 14px",fontSize:13,marginBottom:12,borderRadius:6}}>❌ {error}</div>}
+        {showProblems&&problems.length>0&&(
+          <div style={{background:"#FEF2F2",color:"#DC2626",padding:"10px 14px",fontSize:12,marginBottom:12,borderRadius:6}}>
+            {problems.map((p:string,i:number)=><div key={i}>・{p}</div>)}
+          </div>
+        )}
+        {warnings.length>0&&(
+          <div style={{background:"#FFFBEB",color:"#92400E",padding:"10px 14px",fontSize:12,marginBottom:12,borderRadius:6}}>
+            {warnings.map((p:string,i:number)=><div key={i}>⚠️ {p}</div>)}
+          </div>
+        )}
+
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12}}>
+          <div className="field"><label className="label">伝票番号 *</label>
+            <input className="input" value={docNo} onChange={(e:any)=>setDocNo(e.target.value)} placeholder="CN20261130"/></div>
+          <div className="field"><label className="label">日付</label>
+            <input className="input" type="date" value={date} onChange={(e:any)=>setDate(e.target.value)}/></div>
+          <div className="field"><label className="label">相殺先のInvoice No *</label>
+            <input className="input" list="offset-ref-list" value={refNo} onChange={(e:any)=>onRefChange(e.target.value)} placeholder="保存済みのInvoice Noから選択、または手入力"/>
+            <datalist id="offset-ref-list">
+              {candidates.map((c:any)=><option key={c.invoice_no} value={c.invoice_no}>{(c.consignee||"").split("\n")[0]}</option>)}
+            </datalist>
+            <div style={{fontSize:11,color:"var(--text-muted)",marginTop:3}}>
+              {refRec?"✅ 保存済み案件から、お客様・発注番号・請求額を自動入力しました":"保存済みの案件を選ぶと、お客様・発注番号・請求額が自動で入ります"}
+            </div></div>
+          <div className="field"><label className="label">元のInvoiceの請求額（JPY）</label>
+            <input className="input" inputMode="numeric" value={formatPriceDisplay(refAmount)} onChange={(e:any)=>setRefAmount(parsePriceInput(e.target.value))}/></div>
+          <div className="field"><label className="label">お客様（Customer）*</label>
+            <textarea className="input" rows={3} value={customer} onChange={(e:any)=>setCustomer(e.target.value)} placeholder={"会社名（1行目）\n住所"}/></div>
+          <div className="field"><label className="label">発注番号（P.O. No.）</label>
+            <input className="input" value={poNumber} onChange={(e:any)=>setPoNumber(e.target.value)}/>
+            <label className="label" style={{marginTop:10}}>備考（Remarks）</label>
+            <textarea className="input" rows={2} value={remarks} onChange={(e:any)=>setRemarks(e.target.value)}/></div>
+        </div>
+      </div>
+
+      <div className="card" style={{marginBottom:14}}>
+        <div className="card-header">
+          <div className="card-title">相殺の明細</div>
+          <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
+            <button className="btn btn-secondary btn-xs" onClick={()=>addLine("fedex")}>＋ FedEx追加費用</button>
+            <button className="btn btn-secondary btn-xs" onClick={()=>addLine("return")}>＋ 商品返品</button>
+            <button className="btn btn-secondary btn-xs" onClick={()=>addLine("other")}>＋ その他</button>
+            {refItems.length>0&&(
+              <select className="input" style={{width:"auto",fontSize:12,padding:"3px 8px"}} value="" onChange={(e:any)=>{if(e.target.value!=="")addReturnFromInvoice(e.target.value);}}>
+                <option value="">元のInvoice明細から返品を追加…</option>
+                {refItems.map((it:any,i:number)=><option key={i} value={String(i)}>{it.productName||"(品名なし)"}{it.lotNo?` / Lot ${it.lotNo}`:""}（{fmtQty(it.quantity)} × {formatPriceDisplay(it.unitPrice)}）</option>)}
+              </select>
+            )}
+          </div>
+        </div>
+        {lines.length===0?(
+          <div style={{fontSize:13,color:"var(--text-muted)",padding:"8px 2px"}}>上のボタンから明細を追加してください。数量と単価を入れると金額は自動計算、入れない場合は金額を直接入力します（FedEx追加費用など）。</div>
+        ):(
+          <div style={{overflowX:"auto"}}>
+            <table style={{width:"100%",borderCollapse:"collapse",fontSize:12}}>
+              <thead><tr style={{background:"#F7F7F5"}}>
+                {["区分","内容 *","詳細（FedEx請求書番号・ロット等）","数量","単価","金額（円）",""].map((h:string,i:number)=><th key={i} style={{padding:"6px 8px",textAlign:"left",fontWeight:600,border:"1px solid #e5e5e0"}}>{h}</th>)}
+              </tr></thead>
+              <tbody>
+                {lines.map((l:any)=>{
+                  const hasQP=offsetHasQtyPrice(l);
+                  return(
+                    <tr key={l.id}>
+                      <td style={{padding:4,border:"1px solid #e5e5e0"}}>
+                        <select className="input" value={l.category} onChange={(e:any)=>updLine(l.id,"category",e.target.value)}>
+                          {OFFSET_CATEGORIES.map((c:any)=><option key={c.v} value={c.v}>{c.ja}</option>)}
+                        </select></td>
+                      <td style={{padding:4,border:"1px solid #e5e5e0"}}><input className="input" value={l.description||""} onChange={(e:any)=>updLine(l.id,"description",e.target.value)} placeholder="例: Additional freight charge"/></td>
+                      <td style={{padding:4,border:"1px solid #e5e5e0"}}><input className="input" value={l.detail||""} onChange={(e:any)=>updLine(l.id,"detail",e.target.value)}/></td>
+                      <td style={{padding:4,border:"1px solid #e5e5e0",width:80}}><input className="input" inputMode="numeric" value={formatPriceDisplay(l.qty)} onChange={(e:any)=>updLine(l.id,"qty",parsePriceInput(e.target.value))}/></td>
+                      <td style={{padding:4,border:"1px solid #e5e5e0",width:100}}><input className="input" inputMode="numeric" value={formatPriceDisplay(l.unitPrice)} onChange={(e:any)=>updLine(l.id,"unitPrice",parsePriceInput(e.target.value))}/></td>
+                      <td style={{padding:4,border:"1px solid #e5e5e0",width:120}}>
+                        <input className="input" inputMode="numeric" disabled={hasQP} value={hasQP?offsetLineAmount(l).toLocaleString("en-US"):formatPriceDisplay(l.amount)} onChange={(e:any)=>updLine(l.id,"amount",parsePriceInput(e.target.value))}/></td>
+                      <td style={{padding:4,border:"1px solid #e5e5e0",textAlign:"center"}}><button className="btn btn-danger btn-xs" onClick={()=>delLine(l.id)}>✕</button></td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <div style={{marginTop:12,display:"flex",gap:24,justifyContent:"flex-end",fontSize:13,flexWrap:"wrap"}}>
+          <span>相殺額の合計: <strong>{yenText(offsetTotal)}</strong></span>
+          <span>相殺後の請求額: <strong>{refAmt>0?yenText(balance):"—"}</strong></span>
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="card-header"><div className="card-title">プレビュー（A4）</div></div>
+        <div style={{overflowX:"auto",background:"#fff"}}>
+          <div id="offset-print-area" style={{background:"#fff",width:794,margin:"0 auto",padding:"40px 50px",fontSize:11,color:"#000",minHeight:1123,boxSizing:"border-box" as any,position:"relative" as any}}>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:16}}>
+              <div style={{flex:1}}>
+                <div style={{fontSize:lang==="en"?32:26,fontWeight:800,letterSpacing:2,lineHeight:1.15,marginBottom:6}}>{L.title}</div>
+                <div style={{fontSize:13,color:"#333"}}>{L.subtitle} <strong>{refNo||"—"}</strong></div>
+              </div>
+              <div style={{textAlign:"right",fontSize:11}}>
+                {org?.logoBase64&&<img src={org.logoBase64} alt="logo" style={{maxHeight:60,maxWidth:200,objectFit:"contain",marginBottom:4,display:"block",marginLeft:"auto"}}/>}
+                {org?.companyName&&<div style={{fontWeight:700,fontSize:12}}>{org.companyName}</div>}
+                {org?.address&&<div style={{whiteSpace:"pre-wrap"}}>{org.address}</div>}
+                {org?.tel&&<div>Tel: {org.tel}</div>}
+              </div>
+            </div>
+            <div style={{height:2,background:"#000",marginBottom:16}}></div>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"0 24px",marginBottom:14}}>
+              <div>
+                <div style={{fontSize:13,padding:"5px 0",borderBottom:"1px solid #eee"}}><div style={metaLabel}>{L.docNo}</div><strong>{docNo||"—"}</strong></div>
+                <div style={{fontSize:13,padding:"5px 0",borderBottom:"1px solid #eee"}}><div style={metaLabel}>{L.date}</div>{date||"—"}</div>
+                <div style={{fontSize:13,padding:"5px 0",borderBottom:"1px solid #eee"}}><div style={metaLabel}>{L.refInv}</div><strong>{refNo||"—"}</strong></div>
+                {poNumber&&<div style={{fontSize:13,padding:"5px 0",borderBottom:"1px solid #eee"}}><div style={metaLabel}>{L.po}</div>{poNumber}</div>}
+              </div>
+              <div>
+                <div style={{...metaLabel,marginTop:5}}>{L.customer}</div>
+                <div style={{whiteSpace:"pre-wrap",lineHeight:1.45}}>
+                  <div style={{fontSize:13,fontWeight:700}}>{custLines[0]||"—"}</div>
+                  {custLines.length>1&&<div style={{fontSize:11,color:"#222"}}>{custLines.slice(1).join("\n")}</div>}
+                </div>
+              </div>
+            </div>
+            <table style={{width:"100%",borderCollapse:"collapse",marginTop:12}}>
+              <thead><tr style={{background:"#222",color:"#fff"}}>
+                <th style={{border:"1px solid #444",padding:"6px 8px",fontSize:11,fontWeight:600,textAlign:"left"}}>{L.desc}</th>
+                <th style={{border:"1px solid #444",padding:"6px 8px",fontSize:11,fontWeight:600,textAlign:"right",width:60}}>{L.qty}</th>
+                <th style={{border:"1px solid #444",padding:"6px 8px",fontSize:11,fontWeight:600,textAlign:"right",width:90}}>{L.unitPrice}</th>
+                <th style={{border:"1px solid #444",padding:"6px 8px",fontSize:11,fontWeight:600,textAlign:"right",width:130}}>{L.amount}</th>
+              </tr></thead>
+              <tbody>
+                {lines.map((l:any,i:number)=>{
+                  const hasQP=offsetHasQtyPrice(l);
+                  return(
+                    <tr key={l.id} style={{background:i%2===0?"#fff":"#fafafa"}}>
+                      <td style={{border:"1px solid #ddd",padding:"4px 6px",wordBreak:"break-word" as any}}>
+                        <div style={{fontSize:12,fontWeight:600}}>{catLabel(l.category)}{l.description?` — ${l.description}`:""}</div>
+                        {l.detail&&<div style={{fontSize:10,color:"#555",marginTop:2}}>{l.detail}</div>}
+                      </td>
+                      <td style={{border:"1px solid #ddd",padding:"4px 6px",textAlign:"right",fontSize:12}}>{hasQP?fmtQty(l.qty):""}</td>
+                      <td style={{border:"1px solid #ddd",padding:"4px 6px",textAlign:"right",fontSize:12}}>{hasQP?formatPriceDisplay(l.unitPrice):""}</td>
+                      <td style={{border:"1px solid #ddd",padding:"4px 6px",textAlign:"right",fontSize:12}}>{offsetLineAmount(l).toLocaleString("en-US")}</td>
+                    </tr>
+                  );
+                })}
+                {lines.length===0&&<tr><td colSpan={4} style={{border:"1px solid #ddd",padding:"14px 8px",color:"#999",textAlign:"center",fontSize:12}}>—</td></tr>}
+              </tbody>
+            </table>
+            <div style={{marginTop:14,marginLeft:"auto",width:340}}>
+              <div style={sumRow}><span>{L.invoiceAmount}</span><span>{refAmt>0?yenText(refAmt):"—"}</span></div>
+              <div style={sumRow}><span>{L.totalOffset}</span><span>{yenText(offsetTotal)}</span></div>
+              <div style={{...sumRow,fontWeight:700,fontSize:14,borderTop:"2px solid #000",marginTop:2,paddingTop:8}}><span>{L.balance}</span><span>{refAmt>0?yenText(balance):"—"}</span></div>
+            </div>
+            {remarks&&(
+              <div style={{marginTop:14}}>
+                <div style={{fontSize:10,fontWeight:600,color:"#666",marginBottom:3,textTransform:"uppercase" as any}}>{L.remarks}</div>
+                <div style={{fontSize:11,whiteSpace:"pre-wrap"}}>{remarks}</div>
+              </div>
+            )}
+            {org?.bankName&&refAmt>0&&balance>0&&(
+              <div style={{marginTop:14,fontSize:10,border:"1px solid #ddd",padding:8,borderRadius:4}}>
+                <div style={{fontSize:9,fontWeight:700,textTransform:"uppercase" as any,color:"#666",marginBottom:6}}>{L.bankInfo}</div>
+                <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6}}>
+                  {org.bankName&&<div><span style={{color:"#666"}}>{L.bank}: </span>{org.bankName}</div>}
+                  {org.bankBranch&&<div><span style={{color:"#666"}}>{L.branch}: </span>{org.bankBranch}</div>}
+                  {org.bankAddress&&<div style={{gridColumn:"1/-1"}}><span style={{color:"#666"}}>{L.bankAddress}: </span>{org.bankAddress}</div>}
+                  {org.accountNo&&<div><span style={{color:"#666"}}>{L.accountNo}: </span>{org.accountNo}</div>}
+                  {org.swiftCode&&<div><span style={{color:"#666"}}>{L.swift}: </span>{org.swiftCode}</div>}
+                </div>
+              </div>
+            )}
+            <div style={{marginTop:28,display:"flex",justifyContent:"flex-end"}}>
+              <div style={{textAlign:"center",minWidth:200}}>
+                {org?.signatureBase64?<img src={org.signatureBase64} alt="signature" style={{height:50,objectFit:"contain",marginBottom:4}}/>:<div style={{height:50,borderBottom:"1px solid #000",marginBottom:4}}></div>}
+                <div style={{fontSize:11,fontWeight:600}}>{org?.signerName||""}</div>
+                <div style={{fontSize:10,color:"#666"}}>{org?.signerTitle||""}</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================
 // MAIN APP
 // ============================================================
 export default function App(){
@@ -3442,6 +3917,8 @@ export default function App(){
   const [authToken,setAuthToken]=useState<string|null>(null);
   const [authUser,setAuthUser]=useState<any>(null);
   const [authLoading,setAuthLoading]=useState(true);
+  const [offsetInit,setOffsetInit]=useState<any>(null);
+  const [offsetKey,setOffsetKey]=useState(0);
 
   const lang=invoice.language||"ja";
   const t=T[lang];
@@ -3582,7 +4059,15 @@ export default function App(){
     }
   };
 
+  // 相殺伝票ページを開く（rec=nullなら新規、asCopy=trueならコピー）
+  const openOffset=(rec:any,asCopy:boolean)=>{
+    setOffsetInit(rec?{rec,asCopy}:null);
+    setOffsetKey((k:number)=>k+1);
+    setPage("offset");
+  };
+
   const loadInvoice=(h:any)=>{
+    if(h.invoice_type==="offset"){openOffset(h,false);showToast("📂 相殺伝票を読み込みました");return;}
     setInvoice({...INIT_INVOICE,
       dbId:h.id,invoiceNo:h.invoice_no||"",invoiceType:h.invoice_type||"proforma",
       date:h.date||"",poNumber:h.po_number||"",paymentDue:h.payment_due||"",
@@ -3642,6 +4127,7 @@ export default function App(){
   };
 
   const copyInvoice=(h:any)=>{
+    if(h.invoice_type==="offset"){openOffset(h,true);showToast("📋 相殺伝票をコピーしました。伝票番号を変更してください。");return;}
     const hItems=asArray(h.items);
     const newInv={...INIT_INVOICE,
       invoiceNo:"",invoiceType:h.invoice_type||"proforma",
@@ -3662,6 +4148,7 @@ export default function App(){
 
   const navItems=[
     {id:"new",label:t.newDoc,icon:"✏️"},
+    {id:"offset",label:lang==="en"?"Credit Note":"相殺伝票（Credit Note）",icon:"🧾"},
     {id:"history",label:t.history,icon:"📚"},
     {id:"customers",label:t.customers,icon:"🏢"},
     {id:"products",label:t.products,icon:"🗂️"},
@@ -3671,7 +4158,7 @@ export default function App(){
     {id:"org",label:t.org,icon:"⚙️"},
   ];
 
-  const titles:any={new:t.newDoc,history:t.history,customers:t.customers,products:t.products,approval:t.approval,countryDocs:t.countryDocs,shippingMethods:t.shippingMethods,org:t.org};
+  const titles:any={new:t.newDoc,offset:lang==="en"?"Credit Note":"相殺伝票（Credit Note）",history:t.history,customers:t.customers,products:t.products,approval:t.approval,countryDocs:t.countryDocs,shippingMethods:t.shippingMethods,org:t.org};
 
   // ローディング中
   if(authLoading) return(
@@ -3703,6 +4190,7 @@ export default function App(){
             {navItems.map(n=>(
               <button key={n.id} className={`nav-item ${page===n.id?"active":""}`} onClick={()=>{
                 if(n.id==="new"){reset();}
+                else if(n.id==="offset"){openOffset(null,false);}
                 else{setPage(n.id);}
               }}>
                 <span className="nav-icon">{n.icon}</span>{n.label}
@@ -3845,6 +4333,7 @@ export default function App(){
             {page==="customers"&&<CustomerPage onCustomersChange={setCustomers} products={products}/>}
             {page==="products"&&<ProductPage onProductsChange={setProducts}/>}
             {page==="approval"&&<ApprovalPage showToast={showToast}/>}
+            {page==="offset"&&<OffsetPage key={offsetKey} org={org} authUser={authUser} showToast={showToast} initial={offsetInit}/>}
             {page==="countryDocs"&&<CountryDocsPage onCountryDocsChange={setCountryDocs}/>}
             {page==="shippingMethods"&&<ShippingMethodPage onShippingMethodsChange={setShippingMethods}/>}
             {page==="org"&&<OrgPage org={org} setOrg={setOrg}/>}
